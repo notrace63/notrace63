@@ -1,0 +1,1420 @@
+$Host.UI.RawUI.WindowTitle = "Analyse Helper v1.6 FiveM Edition"
+	
+$SCRIPT_VERSION = "1.6"
+
+function Show-Banner {
+    $banner = @"
+
+--------------------------------------------------------------------------------
+     \      /
+      \    /
+       \  /
+        \/
+--------------------------------------------------------------------------------
+-                         Script by vanish89                                   -
+-                Dieses Skript wurde für Analysen erschaffen...                -
+-                  https://discord.gg/invite/cEZa6B92cM                        -
+-                         grüßee an meine bres                                 -
+--------------------------------------------------------------------------------
+"@
+    $bannerLines = $banner -split "`n"
+    foreach ($line in $bannerLines) {
+        Write-Host $line -ForegroundColor Yellow
+    }
+}
+
+function Show-DataTerms {
+    $termsText = @"
+Was macht das Script?
+- Es werden Informationen zu SYSTEM, REGISTRY, DEFENDER, SERVICES und FIVEM INFOS abgerufen und in einer .html datei gespeichert.
+- Es werden Webbrowser und Apps automatisch gestartet.
+- Lest euch die readme.txt durch, falls ihr das Tool weiter verwenden moechtet.
+- Keiner ist gezwungen, das Script oder Analyse Tool Timeless zu verwenden!
+- Das script darf man weiter verwenden und auch bearbeiten aber der banner muss gleich bleiben.
+"@
+
+    Write-Host $termsText -ForegroundColor DarkRed
+    
+    do {
+        Write-Host "Akzeptieren oder Ablehnen (J/N)" -NoNewline
+        $keyInfo = [Console]::ReadKey($true)
+        $key = $keyInfo.KeyChar.ToString().ToLower()
+        
+        switch ($key) {
+            'j' { 
+                Write-Host "`nAkzeptiert..." -ForegroundColor DarkGreen
+                return $true
+            }
+            'n' { 
+                Write-Host "`nNicht Akzeptiert, beende die App..." -ForegroundColor DarkRed
+                return $false
+            }
+            default {
+                Write-Host "`nUngültige Eingabe. Bitte J/N eingeben" -ForegroundColor Yellow
+            }
+        }
+    } while ($true)
+}
+
+function Get-Browsers {
+    $browsers = @{
+        "Chrome" = "chrome.exe"; "Brave" = "brave.exe"; "LibreWolf" = "librewolf.exe"
+        "Firefox" = "firefox.exe"; "AVAST Browser" = "AvastBrowser.exe"; "Edge" = "msedge.exe"
+        "Opera Stable" = "opera.exe"; "Opera GX" = "opera.exe"
+    }
+    
+    $registryPaths = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    )
+    
+    $foundBrowsers = @{}
+    
+    Get-ChildItem $registryPaths | 
+        Get-ItemProperty -ErrorAction SilentlyContinue | 
+        Where-Object { $_.DisplayName -and $_.InstallLocation } | 
+        ForEach-Object {
+            foreach ($browser in $browsers.GetEnumerator()) {
+                if ($_.DisplayName -like "*$($browser.Key)*") {
+                    $exePath = Join-Path -Path $_.InstallLocation -ChildPath $browser.Value -ErrorAction SilentlyContinue
+                    if ($exePath -and (Test-Path $exePath)) {
+                        $foundBrowsers[$browser.Key] = $exePath
+                    }
+                }
+            }
+        }
+    
+    $avastPath = "HKLM:\SOFTWARE\WOW6432Node\AVAST Software\Browser"
+    if (Test-Path $avastPath) {
+        $avastSettings = Get-ItemProperty -Path $avastPath -ErrorAction SilentlyContinue
+        if ($avastSettings.ProgramFolder) {
+            $avastExePath = Join-Path -Path $avastSettings.ProgramFolder -ChildPath $browsers["AVAST Browser"] -ErrorAction SilentlyContinue
+            if ($avastExePath -and (Test-Path $avastExePath)) {
+                $foundBrowsers["AVAST Browser"] = $avastExePath
+            }
+        }
+    }
+    
+    $operaPath = "HKCU:\SOFTWARE\Opera Software"
+    if (Test-Path $operaPath) {
+        $operaSettings = Get-ItemProperty -Path $operaPath -ErrorAction SilentlyContinue
+        if ($operaSettings."Last Stable Install Path") {
+            $operaStableExePath = Join-Path -Path $operaSettings."Last Stable Install Path" -ChildPath $browsers["Opera Stable"] -ErrorAction SilentlyContinue
+            if ($operaStableExePath -and (Test-Path $operaStableExePath)) {
+                $foundBrowsers["Opera Stable"] = $operaStableExePath
+            }
+        }
+        if ($operaSettings."Last Opera GX Stable Install Path") {
+            $operaGXPath = $operaSettings."Last Opera GX Stable Install Path"
+            $operaGXExePath = Join-Path -Path $operaGXPath -ChildPath $browsers["Opera GX"] -ErrorAction SilentlyContinue
+            if ($operaGXExePath -and (Test-Path $operaGXExePath)) {
+                $foundBrowsers["Opera GX"] = $operaGXExePath
+            }
+        }
+    }
+    
+    foreach ($browser in $foundBrowsers.GetEnumerator()) {
+        if ($browser.Key -eq "Opera Stable" -or $browser.Key -eq "Opera GX") {
+            Write-Host "Starting $($browser.Key)..."
+            Start-Process $browser.Value -WindowStyle Minimized
+        } else {
+            $processName = [System.IO.Path]::GetFileNameWithoutExtension($browser.Value)
+            if (Get-Process -Name $processName -ErrorAction SilentlyContinue) {
+                Write-Host "$($browser.Key) is already running." -ForegroundColor Yellow
+            } else {
+                Write-Host "Starting $($browser.Key)..."
+                Start-Process $browser.Value -WindowStyle Minimized
+            }
+        }
+    }
+}
+
+function recent {
+    $recentFolderPath = [System.Environment]::GetFolderPath("Recent")
+
+    if (-not (Test-Path $recentFolderPath)) {
+        return @{
+            "RecentFolder" = "No recent folder found"
+            "RecentFolderModTime" = "N/A"
+            "Files" = @()
+        }
+    }
+
+    $recentFolder = Get-Item -Path $recentFolderPath
+    $files = Get-ChildItem -Path $recentFolderPath | Where-Object { $_.Name -notlike "ms-gamingoverlay-*" -and $_.Name -ne "AutomaticDestinations" -and $_.Name -ne "CustomDestinations" }
+
+    $fileList = @()
+    foreach ($file in $files) {
+        $fileNameWithoutExtension = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+        $fileList += $fileNameWithoutExtension
+    }
+
+    return @{
+        "RecentFolder" = $recentFolder.Name
+        "RecentFolderModTime" = $recentFolder.LastWriteTime.ToString("g")
+        "Files" = $fileList
+    }
+}
+
+function prefetchfolder {
+    $prefetchPath = "C:\Windows\Prefetch"
+    $acl = Get-Acl $prefetchPath
+    $originalPermissions = $acl.GetSecurityDescriptorSddlForm("All")
+
+    try {
+        $acl.SetAccessRuleProtection($true, $false)
+        $everyone = New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($everyone, "ReadAndExecute", "Allow")
+        $acl.AddAccessRule($rule)
+        Set-Acl -Path $prefetchPath -AclObject $acl
+
+        $files = Get-ChildItem -Path $prefetchPath -File
+        if ($files.Count -eq 0) {
+            return @{
+                "PrefetchFiles" = "empty"
+                "PrefetchFolderModTime" = (Get-Item -Path $prefetchPath).LastWriteTime.ToString("g")
+            }
+        } else {
+            $fileList = ($files.Name -join "`n")
+            return @{
+                "PrefetchFiles" = $fileList
+                "PrefetchFolderModTime" = (Get-Item -Path $prefetchPath).LastWriteTime.ToString("g")
+            }
+        }
+    }
+    finally {
+        $acl.SetSecurityDescriptorSddlForm($originalPermissions)
+        Set-Acl -Path $prefetchPath -AclObject $acl
+    }
+}
+
+function jmpview {
+    $registryPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\ShowJumpView"
+    if (-not (Test-Path $registryPath)) {
+        return @{
+            "Status" = "ShowJumpView not found"
+            "LastWriteTime" = $null
+        }
+    }
+    $registryKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\ShowJumpView")
+    $valueNames = $registryKey.GetValueNames()
+    if ($valueNames -eq $null) {
+        return @{
+            "Status" = "Empty"
+            "LastWriteTime" = $null
+        }
+    }
+    $files = @()
+    foreach ($value in $valueNames) {
+        if (-not $value.StartsWith("*PID")) {
+            $fileName = $value -replace ".+\\([^\\]+)$", '$1'
+            $files += $fileName
+        }
+    }
+    $lastWriteTime = (Get-Item -Path $registryPath).LastWriteTime
+    return @{
+        "Files" = $files
+        "LastWriteTime" = $lastWriteTime
+    }
+}
+
+function appswitched {
+    $registryPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched"
+    if (-not (Test-Path $registryPath)) {
+        return @{
+            "Status" = "Appswitched not found"
+            "LastWriteTime" = $null
+        }
+    }
+    $registryKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched")
+    $valueNames = $registryKey.GetValueNames()
+    if ($valueNames -eq $null) {
+        return @{
+            "Status" = "Empty"
+            "LastWriteTime" = $null
+        }
+    }
+    $files = @()
+    foreach ($value in $valueNames) {
+        if (-not $value.StartsWith("*PID")) {
+            $fileName = $value -replace ".+\\([^\\]+)$", '$1'
+            $files += $fileName
+        }
+    }
+    $lastWriteTime = (Get-Item -Path $registryPath).LastWriteTime
+    return @{
+        "Files" = $files
+        "LastWriteTime" = $lastWriteTime
+    }
+}
+
+function muicache {
+    $registryPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"
+    if (-not (Test-Path $registryPath)) {
+        return @{
+            "Status" = "Muicache not found"
+            "LastWriteTime" = $null
+        }
+    }
+    $registryKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache")
+    $valueNames = $registryKey.GetValueNames()
+    if ($valueNames -eq $null) {
+        return @{
+            "Status" = "Empty"
+            "LastWriteTime" = $null
+        }
+    }
+    $files = @()
+    foreach ($value in $valueNames) {
+        $files += Split-Path -Leaf $value
+    }
+    $lastWriteTime = (Get-Item -Path $registryPath).LastWriteTime
+    return @{
+        "Files" = $files
+        "LastWriteTime" = $lastWriteTime
+    }
+}
+
+function List-Contents {
+    param (
+        [string]$path,
+        [int]$indent = 0,
+        [bool]$inMB = $false 
+    )
+    $output = @()
+    $indentation = " " * $indent
+    $directories = Get-ChildItem -Path $path -Directory
+    $files = Get-ChildItem -Path $path -File
+    foreach ($file in $files) {
+        if ($inMB) {
+            $sizeInMB = [math]::Round(($file.Length / 1MB), 2)
+            $output += "$indentation$($file.Name) $sizeInMB MB`n"
+        } else {
+            $sizeInKbits = [math]::Round(($file.Length * 8) / 1024, 2)
+            $output += "$indentation$($file.Name) $sizeInKbits Kbit`n"
+        }
+    }
+    foreach ($dir in $directories) {
+        $output += "$indentation$($dir.Name)/ (folder)`n"
+        $output += (List-Contents -path $dir.FullName -indent ($indent + 4) -inMB $inMB)
+    }
+    return $output
+}
+
+function Count-FileEntries {
+    param (
+        [string[]]$contents
+    )
+    return ($contents | Where-Object { $_ -match '\d+(\.\d+)?\s*(MB|Kbit)' }).Count
+}
+
+function Get-FiveMInfos {
+    try {
+        $keyPath = "HKCU:\SOFTWARE\CitizenFX\FiveM"
+        $key = Get-ItemProperty -Path $keyPath
+        $value = $key."Last Run Location"
+        $modTime = (Get-Item $value).LastWriteTime.ToString("g")
+      
+        $citizenPath = Join-Path -Path $value -ChildPath "citizen\common\data"
+        $citizenExists = Test-Path -Path $citizenPath
+        $citizenModTime = if ($citizenExists) { (Get-Item $citizenPath).LastWriteTime.ToString("g") } else { "EMPTY" }
+        $citizenFiles = if ($citizenExists) { List-Contents -Path $citizenPath -inMB $true } else { @("EMPTY") }
+
+        $modsPath = Join-Path -Path $value -ChildPath "mods"
+        $modsExists = Test-Path -Path $modsPath
+        $modsModTime = if ($modsExists) { (Get-Item $modsPath).LastWriteTime.ToString("g") } else { "NOT FOUND" }
+        $modsFiles = if ($modsExists) { List-Contents -Path $modsPath -inMB $true } else { @("EMPTY") }
+
+        $aiFolderPath = Join-Path -Path $citizenPath -ChildPath "ai"
+        $aiExists = Test-Path -Path $aiFolderPath
+        $aitext = if ($aiExists) { "FOUND" } else { "NOT FOUND" }
+        $aiColor = if ($aiExists) { "red" } else { "green" }
+        
+        $logsPath = Join-Path -Path $value -ChildPath "logs"
+        $logsExists = Test-Path -Path $logsPath
+        $logsModTime = if ($logsExists) { (Get-Item $logsPath).LastWriteTime.ToString("g") } else { "NOT FOUND" }
+        $logsFiles = if ($logsExists) { Get-ChildItem -Path $logsPath -File } else { @("EMPTY") }
+
+        $knownValidHashes = @(
+            "18cdc20b40de1b0aa7228b6b08badc2e9752b4e5c1ff6361b8b548c06f1a2c03", # FINALMODSV1
+            "db279226e3cd0dabbe37ac19a08f0e6107ce6f7db9223561a0c1e1245e73aec6", # FINALMODSV2
+            "0f15bcc3573b78501396180b4b25c2c1c34d96f190158cf5a885fe11ce8d73e8", # FINALMODSV3
+			"5473DF8B26701736E09BEB56E14E0BCD32B5A66A8271E7575723EF0BF03D758A", # FINALMODSV4
+            "82425D57AF5AC3EF4FE4F0A8CFAEA0E70B1B25A12D88D687EE074197FE14E720", # FINALMODSV5
+            "DFB30501FD4750700437D017E70B979C90D7EFD0B439DEC6182C576AC3CF28D1", # FINALMODSV6
+            "e5ec676c82c58ad3fb3e1d60ccfed3f603c41e614513a4b353ff5c57ed2c804e"  # sculpture_revival.rpf
+        )
+
+        $StatusText = "CLEAN"
+
+        if ($modsExists) {
+            $modsFileList = Get-ChildItem -Path $modsPath -File
+
+            if ($modsFileList.Count -eq 0) {
+                $StatusText = "EMPTY"
+            } else {
+                $rpfFiles = $modsFileList | Where-Object { $_.Extension.ToLower() -eq ".rpf" }
+
+                $rpfColorMap = @{}
+
+                foreach ($rpfFile in $rpfFiles) {
+                    $fileHash = (Get-FileHash -Algorithm SHA256 -Path $rpfFile.FullName).Hash.ToLower()
+                    $rpfFileNameLower = $rpfFile.Name.ToLower()
+                    if ($knownValidHashes -contains $fileHash) {
+                        $rpfColorMap[$rpfFileNameLower] = "green"
+                    } else {
+                        $rpfColorMap[$rpfFileNameLower] = "red"
+                    }
+                }
+
+                $modsFiles = $modsFiles | ForEach-Object {
+                    $line = $_.Trim()
+                    $lineLower = $line.ToLower()
+                    if ($lineLower -match "\.rpf") {
+                        $filename = ($line -split "\s+")[0].Trim()
+                        $filenameLower = $filename.ToLower()
+
+                        if ($rpfColorMap.ContainsKey($filenameLower)) {
+                            $color = $rpfColorMap[$filenameLower]
+                            "<span style='color: $color;'>$filename</span>"
+                        } else {
+                            "<span style='color: red;'>$filename</span>"
+                        }
+                    } else {
+                        $line
+                    }
+                }
+            }
+        } else {
+            $StatusText = "EMPTY"
+        }
+
+        $logIssueDetected = $false
+        $logsListItems = @()
+
+        if ($logsExists -and $logsFiles.Count -gt 0) {
+            foreach ($file in $logsFiles) {
+                $fileContent = Get-Content -Path $file.FullName
+                if ($fileContent -match "MainThrd/ Creating physical player") {
+                    $logsListItems += "<span style='color: red;'>$($file.Name)</span>"
+                    $logIssueDetected = $true
+                } else {
+                    $logsListItems += "<span style='color: green;'>$($file.Name)</span>"
+                }
+            }
+            if ($logsListItems.Count -eq 0) {
+                $logsListItems = @("EMPTY")
+            }
+        } else {
+            $logsListItems = @("EMPTY")
+        }
+
+        $logsListHtml = $logsListItems -join "<br>"
+
+        if ($logIssueDetected -and $StatusText -eq "CLEAN") {
+            $StatusText = "DETECTED"
+        }
+
+        $fiveminfotitleColor = if ($StatusText -in @("CLEAN","EMPTY")) { "green" } else { "red" }
+
+        return @{
+            FiveMLocation = $value
+            FiveMLocationFolderModificationsTime = $modTime
+            CitizenFolderExists = $citizenExists
+            CitizenFolderModificationsTime = $citizenModTime
+            CitizenFiles = $citizenFiles
+            ModsFolderExists = $modsExists
+            ModsFolderModificationsTime = $modsModTime
+            ModsFolderFiles = $modsFiles
+            AIFolderExists = $aiExists
+            aitext = $aitext
+            aicolor = $aiColor
+            LogsFolderExists = $logsExists
+            LogsFolderModificationsTime = $logsModTime
+            LogsFolderFiles = $logsListHtml
+            fiveminfotitlecolor = $fiveminfotitleColor
+            StatusText = $StatusText 
+        }
+    } catch {
+        Write-Host "Failed to retrieve FiveM information. Error: $_"
+        return $null
+    }
+}
+
+
+
+function Get-GTAInfo {
+    try {
+        $keyPath = "HKCU:\SOFTWARE\CitizenFX\FiveM"
+        $key = Get-ItemProperty -Path $keyPath -ErrorAction Stop
+        $value = $key."Last Run Location"
+
+        $iniFilePath = Join-Path -Path $value -ChildPath "CitizenFX.ini"
+
+        if (Test-Path $iniFilePath -PathType Leaf) {
+            $iniContent = Get-Content -Path $iniFilePath
+            $ivPathLine = $iniContent | Where-Object { $_ -like "IVPath=*" }
+
+            if ($ivPathLine) {
+                $ivPath = $ivPathLine -replace 'IVPath=', ''
+                $rockstarmodTime = (Get-Item $ivPath).LastWriteTime.ToString("g")
+                $rockstarsoundPath = Join-Path -Path $ivPath -ChildPath "x64\audio\sfx\"
+
+                if (-not (Test-Path $rockstarsoundPath)) {
+                    throw "GTA V sound path not found."
+                }
+
+                $rockstarsoundModTime = (Get-Item $rockstarsoundPath).LastWriteTime.ToString("g")
+                $rockstarresidentSize = "NOT FOUND"
+                $rockstarweaponsSize = "NOT FOUND"
+
+                $rockstarresidentPath = Join-Path -Path $rockstarsoundPath -ChildPath "RESIDENT.rpf"
+                $rockstarweaponsPath = Join-Path -Path $rockstarsoundPath -ChildPath "WEAPONS_PLAYER.rpf"
+
+                if (Test-Path $rockstarresidentPath) {
+                    $rockstarresidentSize = (Get-Item $rockstarresidentPath).Length / 1024
+                }
+                if (Test-Path $rockstarweaponsPath) {
+                    $rockstarweaponsSize = (Get-Item $rockstarweaponsPath).Length / 1024
+                }
+
+                $soundpackResult = Check-Soundpack -path $rockstarsoundPath
+
+                $soundPackText = "NOT FOUND"
+                $soundPackColor = "green"
+                $residentColor = "green"
+                $weaponsColor = "green"
+                $rockstartitelColor = "green"
+
+                if ($soundpackResult -eq "NORMAL") {
+                    $soundPackText = "NOT FOUND"
+                    $soundPackColor = "green"
+                } elseif ($soundpackResult -like "FINALMODS_SOUNDPACK*") {
+                    $soundPackText = "FinalCity"
+                    $soundPackColor = "green"
+                } elseif ($soundpackResult -eq "CUSTOM") {
+                    $soundPackText = "CUSTOM"
+                    $soundPackColor = "red"
+                    $residentColor = "red"
+                    $weaponsColor = "red"
+                    $rockstartitelColor = "red"
+                }
+
+                return @{
+                    "rockstarlocation" = $ivPath
+                    "SoundFolderExist" = $true
+                    "LocationModTime" = $rockstarmodTime
+                    "SoundFolderModTime" = $rockstarsoundModTime
+                    "RESIDENT.rpf Size" = $rockstarresidentSize
+                    "WEAPONS_PLAYER.rpf Size" = $rockstarweaponsSize
+                    "SoundPackText" = $soundPackText
+                    "SoundPackColor" = $soundPackColor
+                    "RESIDENT.rpfColor" = $residentColor
+                    "WEAPONS_PLAYER.rpfColor" = $weaponsColor
+                    "rockstartitelcolor" = $rockstartitelColor
+                }
+            }
+        }
+        throw "GTAV NOT FOUND"
+    } catch {
+        Write-Host "Failed to retrieve GTA V information. Error: $_" -ForegroundColor Red
+        return @{}
+    }
+}
+
+
+function Check-Soundpack {
+    param(
+        [string]$path
+    )
+
+    $filesToCheck = @{
+        "RESIDENT.rpf" = "5B3313E01F71BCA0D1F5258AB1A95899752E54A996E5D11676FC38F0159E785E"
+        "WEAPONS_PLAYER.rpf" = "E1B45A90CA538E0DC540AEDBC174FC8A9E9FAAFB24ED56E4D01ECCEFCFBD9916"
+    }
+
+    $knownSets = @(
+        @{
+            Name = "FINALMODS_SOUNDPACK1"
+            ResidentHash = "d7a1fd81e5f5820314554409fcbdedd421687bfb7ad7fee0c2b24bf41d8042cf"
+            WeaponsHash = "78ef6eea74f3b6621498765bee0cd69c33d0abbc89e0b62d8287dca8a91a1550"
+        },
+        @{
+            Name = "FINALMODS_SOUNDPACK2"
+            ResidentHash = "13240b35dfe6292600e89a8cd039fc3f101e8c15ecd9d08af2c1a8255cca2bf9"
+            WeaponsHash = "741c6fb3a410e70e665cbaf44882e4b6e808f712c3abb3f352cb3e66c3938c16"
+        },
+        @{
+            Name = "FINALMODS_SOUNDPACK3"
+            ResidentHash = "56dc8261a1281e5c13f63f89bdc13d1c1da04689fca0b275fcbadd254bf803da"
+            WeaponsHash = "e353b7f0cba3cfd605dda562659b765c7df7de357551b93e32b1c328579b1420"
+		},
+        @{#
+            Name = "FINALMODS_SOUNDPACK4"
+            ResidentHash = "69A187DECFC856F26C6563D6A684DCA972A2345FB03BD5FDFECF1ED0D6F88362"
+            WeaponsHash = "86F2282138599248099FF2DFFD3824CA5F24A85D868C9DD2710EE3CA7A7691CD"
+		},
+        @{
+            Name = "FINALMODS_SOUNDPACK5"
+            ResidentHash = "CB41B2A00B79D96101ADA88A3E6E7C327F47A792ABC9A617A7E3319A919C86E3"
+            WeaponsHash = "C22AF97BC2383E23E3137B565E10C458FE3636DDE5F3BBC0B247B60D04A70204"
+		},
+        @{
+            Name = "FINALMODS_SOUNDPACK6"
+            ResidentHash = "9DEBA9EB18C519D9F09E18E26FF8EE1AAF6EB14FAB81F256707E120E236B4C36"
+            WeaponsHash = "AAB9A1EE225F19C43A118081EEF605F14A2718F0C274A5423C8FB6316C1574A3"
+		},
+        @{
+            Name = "FINALMODS_SOUNDPACK7"
+            ResidentHash = "CA9ABF5E43036FB6BC0A157E707C6462DA3316CEDA68EC6044806B2FCA93EBB7"
+            WeaponsHash = " 7D87852C36202B394DEF4F291DE9FC3A6A0B61D6BE242AD2D5FF7B5E7479A249"
+		},
+        @{
+            Name = "FINALMODS_SOUNDPACK8"
+            ResidentHash = "8F73E60B5F6F9FFE67EC57A89A40C2D09FBE56A15A6F40A250B9EBFFEF3FDA04"
+            WeaponsHash = "67B518FFEDA964C84AE26FFBB48D733263CAA6852DE6E6E5343FF0C1DECDFF5D"
+		},
+        @{
+            Name = "FINALMODS_SOUNDPACK9"
+            ResidentHash = "75D9B0E0109A28940A78594484A45FD925818BBA9E4F399912F5C3554751E421"
+            WeaponsHash = "AE6671AF5C25B1923E0238E62B6D3836693F375B037DA0BDFEBF281980362B1F"
+        }
+    )
+
+    try {
+        $residentPath = Join-Path -Path $path -ChildPath "RESIDENT.rpf"
+        $weaponsPath = Join-Path -Path $path -ChildPath "WEAPONS_PLAYER.rpf"
+
+        if (-not (Test-Path $residentPath) -or -not (Test-Path $weaponsPath)) {
+            return "CUSTOM" 
+        }
+
+        $actualResidentHash = (Get-FileHash -Path $residentPath -Algorithm SHA256).Hash.ToUpper()
+        $actualWeaponsHash = (Get-FileHash -Path $weaponsPath -Algorithm SHA256).Hash.ToUpper()
+
+        $expectedResidentHash = $filesToCheck["RESIDENT.rpf"]
+        $expectedWeaponsHash = $filesToCheck["WEAPONS_PLAYER.rpf"]
+
+        if ($actualResidentHash -eq $expectedResidentHash -and $actualWeaponsHash -eq $expectedWeaponsHash) {
+            return "NORMAL" 
+        }
+
+        $actualResidentHashLower = $actualResidentHash.ToLower()
+        $actualWeaponsHashLower = $actualWeaponsHash.ToLower()
+
+        foreach ($set in $knownSets) {
+            if ($actualResidentHashLower -eq $set.ResidentHash.ToLower() -and
+                $actualWeaponsHashLower -eq $set.WeaponsHash.ToLower()) {
+                return $set.Name
+            }
+        }
+
+        return "CUSTOM"
+    } catch {
+        Write-Host "Error in Check-Soundpack: $_" -ForegroundColor DarkRed
+        return "CUSTOM"
+    }
+}
+
+
+function Get-Services {
+    param (
+        [string[]]$servicesToCheck
+    )
+
+    $servicesHtml = ""
+    foreach ($service in $servicesToCheck) {
+        $serviceInfo = Get-Service -Name $service -ErrorAction SilentlyContinue
+        
+        if ($serviceInfo) {
+            $stateColor = if ($serviceInfo.Status -eq "Running") { "green" } else { "red" }
+
+            if ($service -eq "PcaSvc" -or $service -eq "Appinfo") {
+                $startModeColor = if ($serviceInfo.StartType -eq "Manual") { "yellow" } else { $stateColor }
+            } else {
+                $startModeColor = if ($serviceInfo.StartType -eq "Automatic") { "green" } else { "red" }
+            }
+            
+            $servicesHtml += @"
+            <div class="info-item">
+                <span class="info-label">$($serviceInfo.Name)</span><br />
+                <span class="$stateColor">$($serviceInfo.Status)</span> - <span class="$startModeColor">$($serviceInfo.StartType)</span>
+            </div>
+"@
+        } else {
+            $servicesHtml += @"
+            <div class="info-item">
+                <span class="info-label">$service</span><br />
+                <span class="red">Not Found</span> - <span class="red">N/A</span>
+            </div>
+"@
+        }
+    }
+
+    return $servicesHtml
+}
+
+function Get-SystemInfo {
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem
+        $currentTime = Get-Date
+        $lastBootTime = $os.LastBootUpTime
+        $installDate = $os.InstallDate
+
+        $timeSinceLastBoot = $currentTime - $lastBootTime
+        $timeSinceInstall = $currentTime - $installDate
+
+        $installDays = [math]::Floor($timeSinceInstall.TotalDays)
+        $installHours = $timeSinceInstall.Hours
+        $installMinutes = $timeSinceInstall.Minutes
+        $installDateFormatted = $installDate.ToString("dd.MM.yyyy HH:mm")
+        $installDateFormatted += " ($installDays days $installHours hours $installMinutes min)"
+
+        $installDateColor = if ($installDays -lt 14) { "red" } else { "green" }
+
+        $bootDays = [math]::Floor($timeSinceLastBoot.TotalDays)
+        $bootHours = $timeSinceLastBoot.Hours
+        $bootMinutes = $timeSinceLastBoot.Minutes
+        $lastBootFormatted = "$bootDays days $bootHours hours $bootMinutes min"
+
+        return @{
+            User = $cs.PrimaryOwnerName
+            Computername = $cs.Name
+            Domain = $cs.Domain
+            LastBootTime = $lastBootTime
+            LastBootTimeFormatted = $lastBootFormatted
+            LastBootTimeColor = if ($timeSinceLastBoot.TotalDays -lt 1) { "red" } else { "green" }
+            TimeSinceLastBoot = $timeSinceLastBoot
+            WindowsInstallDate = $installDateFormatted
+            WindowsInstallDateColor = $installDateColor
+            TimeSinceInstall = $timeSinceInstall
+            SysinfoTitleColor = if ($installDateFormatted) { "red" } else { "green" }
+        }
+    } catch {
+        Write-Host "Failed to retrieve system information. Error: $_"
+        return $null
+    }
+}
+
+
+function Get-DefenderEvents {
+    param (
+        [int[]]$EventIds,
+        [string]$LogName = 'Microsoft-Windows-Windows Defender/Operational'
+    )
+    $query = @"
+    <QueryList>
+        <Query Id="0" Path="$LogName">
+            <Select Path="$LogName">*[System[EventID=$($EventIds -join ' or EventID=')]]</Select>
+        </Query>
+    </QueryList>
+"@
+    try {
+        $events = Get-WinEvent -FilterXml $query -ErrorAction SilentlyContinue
+        if ($null -eq $events -or $events.Count -eq 0) {
+            return "EMPTY"
+        }
+        return $events | ForEach-Object {
+            $eventXml = [xml]$_.ToXml()
+            $eventData = @{
+                Name = ($eventXml.Event.EventData.Data | Where-Object { $_.Name -eq 'Threat Name' }).'#text'
+                Category = ($eventXml.Event.EventData.Data | Where-Object { $_.Name -eq 'Category Name' }).'#text'
+                FilePath = ($eventXml.Event.EventData.Data | Where-Object { $_.Name -eq 'Path' }).'#text' -replace '^file:_', ''
+                User = ($eventXml.Event.EventData.Data | Where-Object { $_.Name -eq 'Detection User' }).'#text' -replace '.*\\', ''
+                ProcessName = ($eventXml.Event.EventData.Data | Where-Object { $_.Name -eq 'Process Name' }).'#text'
+                DetectedOn = $_.TimeCreated.ToString('dd.MM.yyyy HH:mm:ss')
+            }
+            if ($_.Id -in @(5000, 5001)) {
+                $eventData['Status'] = if ($_.Id -eq 5000) { 'Activated' } else { 'Deactivated' }
+            }
+            $eventData
+        }
+    }
+    catch {
+        return "EMPTY"
+    }
+}
+
+
+function Get-Defenderexclusions {
+    $registryPath = "HKLM:\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths"
+    $exclusions = @()
+    try {
+        $key = Get-Item -Path $registryPath -ErrorAction Stop
+        $paths = $key.Property
+        if ($paths.Count -eq 0) {
+            $exclusions += "<span class='green'>EMPTY</span>"
+        } else {
+            foreach ($path in $paths) {
+                $exclusions += "<span class='red'>$path</span>"
+            }
+        }
+    } catch {
+        $exclusions += "<span class='green'>EMPTY</span>"
+    }
+    return $exclusions
+}
+
+function Get-Loggy {
+    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\WMI\Autologger\EventLog-Security"
+    $regValue = "LogFileMode"
+    
+    try {
+        $logFileMode = Get-ItemProperty -Path $regPath -Name $regValue | Select-Object -ExpandProperty $regValue
+        $logFileModeHex = "{0:X}" -f $logFileMode
+        if ($logFileModeHex -eq "180001C0") {
+            return "Yes|green"
+        } else {
+            return "No|red"
+        }
+    } catch {
+        Write-Error "Failed to retrieve the registry value. $_"
+        return "No|red"
+    }
+}
+
+function Get-Foldermodtime {
+    param (
+        [string]$FolderPath
+    )
+
+    try {
+        if (Test-Path -Path $FolderPath -PathType Container) {
+            $folder = Get-Item -Path $FolderPath
+            return $folder.LastWriteTime.ToString("dd.MM.yyyy HH:mm:ss")
+        } else {
+            Write-Error "The specified path is not a folder or does not exist."
+            return $null
+        }
+    } catch {
+        Write-Error "Failed to retrieve the modification time. $_"
+        return $null
+    }
+}
+
+function Center-TextList {
+    param (
+        [string[]]$textLines,
+        [int]$maxWidth = 80
+    )
+    
+    $centeredLines = @()
+    foreach ($line in $textLines) {
+        $line = $line.TrimEnd("`n")
+        $padding = [Math]::Max(0, [Math]::Floor(($maxWidth - $line.Length) / 2))
+        $centeredLines += (" " * $padding) + $line
+    }
+    return $centeredLines -join "`n"
+}
+
+
+function generatehtml {
+    $SysInfo = Get-SystemInfo
+    $defenderEvents = Get-DefenderEvents -EventIds 1116, 5000, 5001
+    $fiveMInfo = Get-FiveMInfos
+    $gtaInfo = Get-GTAInfo
+    $exclusions = Get-Defenderexclusions
+    $loggyResult = Get-Loggy
+    $recentFiles = recent
+    $prefetchData = prefetchfolder
+    $jumpViewData = jmpview
+    $appSwitchedData = appswitched
+    $muiCacheData = muicache
+    $loggyResultParts = $loggyResult -split '\|'
+    $loggyStatus = $loggyResultParts[0]
+    $loggyColor = $loggyResultParts[1]
+
+    $windowsModifyTime = Get-Foldermodtime -FolderPath "C:\Windows"
+    $windowsModifyTimeParsed = [datetime]::Parse($windowsModifyTime)
+
+    $currentTime = Get-Date
+    $timeDifference = [math]::Abs(($currentTime - $windowsModifyTimeParsed).TotalHours)
+
+    if ($timeDifference -le 3) {
+        $windowsColor = "red"
+    } else {
+        $windowsColor = "green"
+    }
+
+    $installDateFormatted = $SysInfo.WindowsInstallDate
+    $installDateColor = if ($SysInfo.TimeSinceInstall.TotalDays -lt 31) { "red" } else { "green" }
+
+    $bootTimeColor = if ([TimeSpan]::Parse($SysInfo.TimeSinceLastBoot) -lt [TimeSpan]::FromHours(2)) { "red" } else { "green" }
+
+    $defenderStatusHtml = "<div class='defender-content'><span class='green'>EMPTY</span></div>"
+    $defenderThreatsHtml = "<div class='defender-content'><span class='green'>EMPTY</span></div>"
+
+    if ($defenderEvents -ne "EMPTY") {
+        $activatedEvents = @()
+        $deactivatedEvents = @()
+        $threatEvents = @()
+
+        foreach ($event in $defenderEvents) {
+            if ($event.Status -eq 'Activated') {
+                $activatedEvents += "Windows Defender Activated at: $($event.DetectedOn)"
+            } elseif ($event.Status -eq 'Deactivated') {
+                $deactivatedEvents += "Windows Defender Deactivated at: $($event.DetectedOn)"
+            } else {
+                if ($event.ProcessName -eq "certutil.exe") {
+                    $threatEvents += ($event.CmdLine -replace '^CmdLine:_', '').Replace(" -urlcache -split -f ", " ")
+                } elseif ($event.FilePath -match '^containerfile:_') {
+                    $threatEvents += ($event.FilePath -replace '^containerfile:_', '').Replace("; file:_", "; ")
+                } else {
+                    $threatEvents += $event.FilePath
+                }
+                $threatEvents += "$($event.DetectedOn)`n"
+            }
+        }
+
+        if ($activatedEvents.Count -gt 0 -or $deactivatedEvents.Count -gt 0) {
+            $defenderStatusHtml = "<div class='defender-content'><span class='red'>" + ($activatedEvents + $deactivatedEvents -join "<br>") + "</span></div>"
+        }
+        if ($threatEvents.Count -gt 0) {
+            $defenderThreatsHtml = "<div class='defender-content'><span class='red'>" + ($threatEvents -join "<br>") + "</span></div>"
+        }
+    }
+
+    $exclusionsHtml = "<div class='defender-content'><span class='green'>EMPTY</span></div>"
+    if ($exclusions.Count -gt 0) {
+        $exclusionsHtml = "<div class='defender-content'><span class='red'>" + ($exclusions -join "<br>") + "</span></div>"
+    }
+
+    $gameInfoHtml = "<div class='info-box'><div class='info-content'>"
+    
+    if ($fiveMInfo -ne $null) {
+        $gameInfoHtml += @"
+        <div class="info-item">
+            <span class="info-label">FiveM Location</span>
+            <span class="green">$($fiveMInfo.FiveMLocation)</span>
+        </div>
+        <div class="info-item">
+            <span class="info-label">AI Folder</span>
+            <span class="$($fiveMInfo.aicolor)">$($fiveMInfo.aitext)</span>
+        </div>
+        <div class="info-item">
+            <span class="info-label">ESP Check</span>
+            <span class="$($fiveMInfo.fiveminfotitlecolor)">$($fiveMInfo.StatusText)</span>
+        </div>
+"@
+
+        if ($fiveMInfo.CitizenFolderExists) {
+            $citizenPath = Join-Path -Path $fiveMInfo.FiveMLocation -ChildPath "citizen\common\data"
+            $citizenContents = List-Contents -path $citizenPath -indent 0 -inMB $true
+            $formattedCitizenContents = $citizenContents -join ""
+            
+            $citizenFileCount = (Get-ChildItem -Path $citizenPath -File -Recurse).Count
+            $citizenColor = if ($citizenFileCount -gt 3) { "red" } else { "green" }
+            
+            $citizenModTime = [datetime]::Parse($fiveMInfo.CitizenFolderModificationsTime)
+            $timeSinceModCitizen = (Get-Date) - $citizenModTime
+            $citizenModColor = if ($timeSinceModCitizen.TotalHours -lt 1) { "red" } else { "green" }
+            
+            $gameInfoHtml += @"
+            <div class="info-item">
+                <span class="info-label">Citizen Folder</span>
+                <div class="defender-content">
+                    <pre style="text-align: center; margin: 0; display: inline-block; color: $citizenColor">$formattedCitizenContents</pre>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Modify Time</span>
+                    <span class="$citizenModColor">$($fiveMInfo.CitizenFolderModificationsTime)</span>
+                </div>
+            </div>
+"@
+        }
+
+if ($fiveMInfo.ModsFolderExists) {
+    # Instead of calling List-Contents again, use the processed ModsFolderFiles from $fiveMInfo
+    $formattedModsContents = ($fiveMInfo.ModsFolderFiles -join "<br>")
+
+    $modsPath = Join-Path -Path $fiveMInfo.FiveMLocation -ChildPath "mods"
+    $modsFileCount = (Get-ChildItem -Path $modsPath -File -Recurse).Count
+    $modsColor = if ($modsFileCount -gt 1) { "red" } else { "green" }
+
+    $modsModTime = [datetime]::Parse($fiveMInfo.ModsFolderModificationsTime)
+    $timeSinceModMods = (Get-Date) - $modsModTime
+    $modsModColor = if ($timeSinceModMods.TotalHours -lt 1) { "red" } else { "green" }
+
+    $gameInfoHtml += @"
+    <div class="info-item">
+        <span class="info-label">Mods Folder</span>
+        <div class="defender-content" style="text-align: center;">
+            $formattedModsContents
+        </div>
+        <div class="info-item">
+            <span class="info-label">Modify Time</span>
+            <span class="$modsModColor">$($fiveMInfo.ModsFolderModificationsTime)</span>
+        </div>
+    </div>
+"@
+}
+    } else {
+        $gameInfoHtml += @"
+        <div class="info-item">
+            <span class="info-label">FiveM</span>
+            <span class="red">NOT FOUND</span>
+        </div>
+"@
+    }
+
+    if ($gtaInfo.Count -gt 0) {
+        try {
+            $gtaModTime = Get-Date $gtaInfo.SoundFolderModTime
+            $timeSinceModGTA = (Get-Date) - $gtaModTime
+            $gtaModColor = if ($timeSinceModGTA.TotalHours -lt 1) { "red" } else { "green" }
+        } catch {
+            $gtaModColor = "green" 
+        }
+        
+        $gameInfoHtml += @"
+        <div class="info-item">
+            <span class="info-label">GTA V Location</span>
+            <span class="green">$($gtaInfo.rockstarlocation)</span>
+        </div>
+        <div class="info-item">
+            <span class="info-label">Sound Pack</span>
+            <span class="$($gtaInfo.SoundPackColor)">$($gtaInfo.SoundPackText)</span>
+            <div class="info-item">
+                <span class="info-label">Modify Time</span>
+                <span class="$gtaModColor">$($gtaInfo.SoundFolderModTime)</span>
+            </div>
+        </div>
+"@
+    } else {
+        $gameInfoHtml += @"
+        <div class="info-item">
+            <span class="info-label">GTA V</span>
+            <span class="red">NOT FOUND</span>
+        </div>
+"@
+    }
+
+    $gameInfoHtml += "</div></div>"
+
+    # Process recent files
+    $recentModTime = [datetime]::Parse($recentFiles.RecentFolderModTime)
+    $timeSinceMod = (Get-Date) - $recentModTime
+    $recentModTimeColor = if ($timeSinceMod.TotalHours -lt 1) { "red" } else { "green" }
+
+    $recentFilesContent = if ($recentFiles.Files.Count -eq 0) {
+        "<span class='red' style='display: block; text-align: center;'>EMPTY</span>"
+    } else {
+        $cleanedFiles = $recentFiles.Files | ForEach-Object {
+            if ($_ -match '\.exe.*$') {
+                ($_ -split '\.exe')[0] + '.exe'
+            } else {
+                $_
+            }
+        }
+        "<span class='orange' style='display: block; text-align: center;'>" + ($cleanedFiles -join "<br>") + "</span>"
+    }
+
+    # Process prefetch files
+    $prefetchModTime = [datetime]::Parse($prefetchData.PrefetchFolderModTime)
+    $timeSinceModPrefetch = (Get-Date) - $prefetchModTime
+    $prefetchModTimeColor = if ($timeSinceModPrefetch.TotalHours -lt 1) { "red" } else { "green" }
+
+    $prefetchFilesContent = if ($prefetchData.PrefetchFiles -eq "empty") {
+        "<span class='red' style='display: block; text-align: center;'>EMPTY</span>"
+    } else {
+        $cleanedPrefetch = $prefetchData.PrefetchFiles -split "`n" | ForEach-Object {
+            if ($_ -match '\.EXE.*$') {
+                ($_ -split '\.EXE')[0] + '.EXE'
+            } else {
+                $_
+            }
+        }
+        "<span class='orange' style='display: block; text-align: center;'>" + ($cleanedPrefetch -join "<br>") + "</span>"
+    }
+
+    # Get registry key modification times with error handling
+    try {
+        $jumpViewModTime = (Get-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.txt\OpenWithList" -ErrorAction SilentlyContinue).LastWriteTime
+    } catch {
+        $jumpViewModTime = $null
+    }
+
+    try {
+        $appSwitchedModTime = (Get-Item -Path "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched" -ErrorAction SilentlyContinue).LastWriteTime
+    } catch {
+        $appSwitchedModTime = $null
+    }
+
+    try {
+        $muiCacheModTime = (Get-Item -Path "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" -ErrorAction SilentlyContinue).LastWriteTime
+    } catch {
+        $muiCacheModTime = $null
+    }
+
+
+    
+    $jumpViewModTimeColor = if ($jumpViewModTime) {
+        $timeDiff = ($currentTime - $jumpViewModTime).TotalHours
+        if ($timeDiff -lt 1) { "red" } else { "green" }
+    } else { "red" }
+
+    $appSwitchedModTimeColor = if ($appSwitchedModTime) {
+        $timeDiff = ($currentTime - $appSwitchedModTime).TotalHours
+        if ($timeDiff -lt 1) { "red" } else { "green" }
+    } else { "red" }
+
+    $muiCacheModTimeColor = if ($muiCacheModTime) {
+        $timeDiff = ($currentTime - $muiCacheModTime).TotalHours
+        if ($timeDiff -lt 1) { "red" } else { "green" }
+    } else { "red" }
+
+    # Process JumpView files
+    $jumpViewContent = if ($jumpViewData.Files.Count -eq 0 -or $jumpViewData.Status -eq "ShowJumpView not found") {
+        "<span class='red' style='display: block; text-align: center;'>EMPTY</span>"
+    } else {
+        $cleanedJumpView = $jumpViewData.Files | ForEach-Object {
+            if ($_ -match '\.exe.*$') {
+                ($_ -split '\.exe')[0] + '.exe'
+            } elseif ($_ -match '\.EXE.*$') {
+                ($_ -split '\.EXE')[0] + '.EXE'
+            } else {
+                $_
+            }
+        }
+        "<span class='orange' style='display: block; text-align: center;'>" + ($cleanedJumpView -join "<br>") + "</span>"
+    }
+
+    # Process AppSwitched files
+    $appSwitchedContent = if ($appSwitchedData.Status -eq "Appswitched not found" -or $appSwitchedData.Status -eq "Empty" -or $appSwitchedData.Files.Count -eq 0) {
+        "<span class='red' style='display: block; text-align: center;'>EMPTY</span>"
+    } else {
+        $cleanedAppSwitched = $appSwitchedData.Files | ForEach-Object {
+            if ($_ -match '\.exe.*$') {
+                ($_ -split '\.exe')[0] + '.exe'
+            } elseif ($_ -match '\.EXE.*$') {
+                ($_ -split '\.EXE')[0] + '.EXE'
+            } else {
+                $_
+            }
+        }
+"<span class='orange' style='display: block; text-align: center;'>" + ($cleanedAppSwitched -join "<br>") + "</span>"
+    }
+
+    $muiCacheContent = if ($muiCacheData.Status -eq "Muicache not found" -or $muiCacheData.Status -eq "Empty" -or $muiCacheData.Files.Count -eq 0) {
+        "<span class='red' style='display: block; text-align: center;'>EMPTY</span>"
+    } else {
+        $cleanedMuiCache = $muiCacheData.Files | ForEach-Object {
+            if ($_ -match '\.exe.*$') {
+                ($_ -split '\.exe')[0] + '.exe'
+            } elseif ($_ -match '\.EXE.*$') {
+                ($_ -split '\.EXE')[0] + '.EXE'
+            } else {
+                $_
+            }
+        }
+        "<span class='orange' style='display: block; text-align: center;'>" + ($cleanedMuiCache -join "<br>") + "</span>"
+    }
+
+    $jumpViewModTimeDisplay = if ($jumpViewModTime) {
+        $jumpViewModTime.ToString("dd.MM.yyyy HH:mm")
+    } else {
+        "NOT FOUND"
+    }
+
+    $appSwitchedModTimeDisplay = if ($appSwitchedModTime) {
+        $appSwitchedModTime.ToString("dd.MM.yyyy HH:mm")
+    } else {
+        "NOT FOUND"
+    }
+
+    $muiCacheModTimeDisplay = if ($muiCacheModTime) {
+        $muiCacheModTime.ToString("dd.MM.yyyy HH:mm")
+    } else {
+        "NOT FOUND"
+    }
+
+    $servicesToCheck = @('DPS', 'SysMain', 'PcaSvc', 'DiagTrack', 'Dnscache', 'CDPSvc', 'EventLog', 'Appinfo', 'DusmSvc', 'BFE', 'Schedule')
+    $servicesHtml = Get-Services -servicesToCheck $servicesToCheck
+
+    $html = @"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Analyse Tool v$SCRIPT_VERSION by vanish89</title>
+    <style>
+        body {
+            background-color: #000;
+            color: #fff;
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+            font-size: 18px;
+        }
+        .info-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+            max-width: 800px;
+        }
+        .info-box, .log-box, .banner-box {
+            background-color: #1a1a1a;
+            padding: 15px;
+            border-radius: 10px;
+            width: 100%;
+            max-width: 800px;
+            margin-bottom: 20px;
+            box-sizing: border-box;
+            word-wrap: break-word;
+            overflow: hidden;
+        }
+        .banner-box {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+        .info-content {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+            box-sizing: border-box;
+        }
+        .info-item {
+            margin-bottom: 8px;
+            font-size: 14px;
+            text-align: center;
+            word-wrap: break-word;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+        }
+        .info-label {
+            color: #888;
+            display: block;
+            margin-bottom: 2px;
+            font-size: 20px;
+            text-align: center;
+            width: 100%;
+        }
+        .green { color: #7CFC00; font-size: 20px; }
+        .red { color: #ff0000; font-size: 20px; }
+        .yellow { color: #ffff00; font-size: 20px; }
+        .orange { color: #FFA500; font-size: 20px; }
+        .defender-content {
+            font-family: Arial, sans-serif;
+            text-align: center;
+            padding: 10px;
+            box-sizing: border-box;
+            word-wrap: break-word;
+            width: 100%;
+            max-width: 100%;
+            font-size: 20px;
+            line-height: 1.4;
+            background-color: #2a2a2a;
+            border-radius: 5px;
+            margin: 5px 0;
+        }
+        .centered-content {
+            width: 100%;
+            box-sizing: border-box;
+            text-align: center;
+        }
+        .banner {
+            color: #00ff00;
+            font-size: 24px;
+            font-weight: bold;
+            text-align: center;
+        }
+        .defender-header {
+            color: #888;
+            font-size: 16px;
+            margin-bottom: 10px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="info-container">
+        <div class="banner-box">
+            <div class="banner">Analyse Tool by vanish89</div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <div class="info-item">
+                    <span class="info-label">User</span>
+                    <span class="green">$($SysInfo.User)</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Computername</span>
+                    <span class="green">$($SysInfo.Computername)</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Domain</span>
+                    <span class="green">$($SysInfo.Domain)</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Last Boot Time</span>
+                    <span class="$bootTimeColor">$($SysInfo.LastBootTime.ToString("dd.MM.yyyy HH:mm")) ($($SysInfo.TimeSinceLastBoot.Days) days $($SysInfo.TimeSinceLastBoot.Hours) hours $($SysInfo.TimeSinceLastBoot.Minutes) Min)</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Windows Install Date</span>
+                    <span class="$installDateColor">$installDateFormatted</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Windows Embed System</span>
+                    <span class="$loggyColor">$loggyStatus</span><br>
+                    <span class="$windowsColor">$windowsModifyTime</span>
+                </div>
+            </div>
+        </div>
+
+        $gameInfoHtml
+
+        <div class="info-box">
+            <div class="info-content">
+                $servicesHtml
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">Windows Defender Exclusions</span>
+                $exclusionsHtml
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">Windows Defender Threats</span>
+                $defenderThreatsHtml
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">Windows Defender Status</span>
+                $defenderStatusHtml
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">Recent Files</span>
+                $recentFilesContent
+                <div class="info-item">
+                    <span class="info-label">Last Modified</span>
+                    <span class="$recentModTimeColor">$($recentFiles.RecentFolderModTime)</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">Prefetch Files</span>
+                $prefetchFilesContent
+                <div class="info-item">
+                    <span class="info-label">Last Modified</span>
+                    <span class="$prefetchModTimeColor">$($prefetchData.PrefetchFolderModTime)</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">JumpView Files</span>
+                $jumpViewContent
+                <div class="info-item">
+                    <span class="info-label">Last Modified</span>
+                    <span class="$jumpViewModTimeColor">$jumpViewModTimeDisplay</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">AppSwitched Files</span>
+                $appSwitchedContent
+                <div class="info-item">
+                    <span class="info-label">Last Modified</span>
+                    <span class="$appSwitchedModTimeColor">$appSwitchedModTimeDisplay</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="info-box">
+            <div class="info-content">
+                <span class="info-label">MuiCache Files</span>
+                $muiCacheContent
+                <div class="info-item">
+                    <span class="info-label">Last Modified</span>
+                    <span class="$muiCacheModTimeColor">$muiCacheModTimeDisplay</span>
+                </div>
+            </div>
+        </div>
+
+    </div>
+</body>
+</html>
+"@
+
+    return $html
+}
+
+function openhtml {
+    param (
+        [string]$FilePath
+    )
+    
+    $browserOrder = @(
+        @{Name = "Edge"; Process = "msedge"; Command = "msedge.exe"},
+        @{Name = "Chrome"; Process = "chrome"; Command = "chrome.exe"},
+        @{Name = "Firefox"; Process = "firefox"; Command = "firefox.exe"},
+        @{Name = "Brave"; Process = "brave"; Command = "brave.exe"},
+        @{Name = "Opera"; Process = "opera"; Command = "opera.exe"},
+        @{Name = "Opera GX"; Process = "opera"; Command = "opera.exe"},
+        @{Name = "AVAST Browser"; Process = "AvastBrowser"; Command = "AvastBrowser.exe"}
+    )
+    
+    $opened = $false
+    foreach ($browser in $browserOrder) {
+        if (Get-Process -Name $browser.Process -ErrorAction SilentlyContinue) {
+            try {
+                Start-Process $browser.Command -ArgumentList """$FilePath"""
+                Write-Host "Opened HTML with $($browser.Name)" -ForegroundColor Green
+                $opened = $true
+                break
+            } catch {
+                Write-Host "Failed to open with $($browser.Name). Trying next browser." -ForegroundColor Yellow
+                continue
+            }
+        }
+    }
+    
+    if (-not $opened) {
+        Write-Host "Failed to open the HTML file with any running browser. Please open it manually." -ForegroundColor Red
+        Write-Host "The HTML file can be found at: $FilePath" -ForegroundColor Yellow
+    }
+}
+
+Show-Banner
+if (-not (Show-DataTerms)) {
+    exit
+}
+
+Write-Host "### GENERATING HTML ###" -ForegroundColor Yellow
+Write-Host "Generating html ...."
+$htmlReport = generatehtml
+$timestamp = Get-Date -Format "dd.MM.yyyy HH.mm.ss"
+$filename = "$PSScriptRoot\Analyse_helper_$timestamp.html"
+$htmlReport | Out-File $filename
+Write-Host "Report saved as $filename"
+Write-Host "### STARTING APPS ###" -ForegroundColor Yellow
+Get-Browsers
+openhtml -FilePath $filename
+Write-Host ""
+Read-Host "Type any key to exit..."
